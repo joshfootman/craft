@@ -51,14 +51,22 @@ function StudyTile({
   return (
     <a
       href={`/studies/${study.id}`}
-      style={{ ...style, background: preview?.background }}
-      className="group relative overflow-hidden rounded-2xl border border-black/5 bg-muted outline-none [grid-area:var(--area-sm)] focus-visible:ring-2 focus-visible:ring-ring/50 @xl:[grid-area:var(--area-lg)]"
+      style={style}
+      className="group flex flex-col gap-2 rounded-2xl bg-black/[0.05] p-1.5 pb-2 transition-colors duration-200 ease-out outline-none [grid-area:var(--area-sm)] hover:bg-black/[0.08] focus-visible:ring-2 focus-visible:ring-ring/50 @xl:[grid-area:var(--area-lg)]"
     >
-      {/* The video fills the whole tile, so it shows at its own shape and size. */}
-      {preview ? <PreviewVideo preview={preview} /> : <PatternBg pattern={getPattern(study.id)} />}
-      <h3 className="absolute bottom-2 left-2 max-w-[calc(100%-1rem)] truncate rounded-full bg-background/85 px-2.5 py-1 text-xs font-medium shadow-sm backdrop-blur-sm">
-        {study.title}
-      </h3>
+      <div
+        className="relative flex-1 overflow-hidden rounded-xl border border-black/5"
+        style={{ background: preview?.background }}
+      >
+        <div className="absolute inset-0 transition-transform duration-300 ease-out group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100">
+          {preview ? (
+            <PreviewVideo preview={preview} />
+          ) : (
+            <PatternBg pattern={getPattern(study.id)} />
+          )}
+        </div>
+      </div>
+      <h3 className="truncate px-1.5 text-sm font-medium">{study.title}</h3>
     </a>
   );
 }
