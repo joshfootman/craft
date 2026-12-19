@@ -46,7 +46,7 @@ jobs:
 
   test-browser:
     name: Browser Tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04 # Playwright 1.60 cannot install Chromium on 26.04
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
