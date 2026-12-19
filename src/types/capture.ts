@@ -24,6 +24,4 @@ export type Capture = {
   viewport?: { width: number; height: number };
   /** Milliseconds into the recording to take the poster frame from. Defaults to the last frame. */
   poster?: number;
-  /** Show a synthetic pointer. Defaults to true when any step moves the pointer. */
-  cursor?: boolean;
 };

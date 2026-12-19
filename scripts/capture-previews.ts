@@ -10,7 +10,6 @@ import type { Meta } from "../src/types/study.ts";
 const STUDIES_DIR = resolve("src/pages/studies");
 const PORT = 4398;
 const FPS = 30;
-const DSF = 2;
 const CRF = 20;
 const MAX_CRF = 26;
 const MIN_FRAME_WIDTH = 800;
@@ -20,26 +19,19 @@ const FRAME_SELECTOR = '[class~="@container"]';
 const CAPTURE_CSS = `
   astro-dev-toolbar, [data-capture-hidden] { display: none !important; }
   * { scrollbar-width: none !important; }
-  #capture-cursor {
-    position: fixed; left: 0; top: 0; z-index: 2147483647; pointer-events: none;
-    width: 22px; height: 22px; display: none; will-change: transform;
-    background: url("data:image/svg+xml,${encodeURIComponent(
-      '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 22 22"><path d="M3 2l14 9.5-6.2 1.1L14.4 20l-2.6 1.2-3.5-7.4L3 18z" fill="#111" stroke="#fff" stroke-width="1.4" stroke-linejoin="round"/></svg>',
-    )}") no-repeat;
-  }
 `;
 
 type Study = { id: string; meta: Meta; capture: Capture };
 type Box = { x: number; y: number; width: number; height: number };
 type Frame = { ts: number; data: Buffer };
-type Recording = {
-  frames: Frame[];
-  end: number;
-  /** Union of everything the DOM painted in the frame, in CSS pixels; null when full bleed. */
-  content: Box | null;
-  /** The study frame, in CSS pixels. Anything outside it is the app, not the study. */
-  frame: Box;
-  viewport: { width: number; height: number };
+/** Where to shoot and on what, found by a first, low-resolution pass. */
+type Framing = {
+  /** The study frame inset past its edges, in CSS pixels. Outside it is the app. */
+  inner: Box;
+  /** Region of tile aspect to show, in CSS pixels. May extend past `inner`. */
+  crop: Box;
+  /** Study background as rrggbb, used to fill the crop past `inner`. */
+  background: string;
 };
 
 async function loadStudies(filters: string[]): Promise<Study[]> {
@@ -118,68 +110,13 @@ async function fitFrame(page: Page, want: { width: number; height: number }): Pr
   throw new Error(`could not size study frame to ${frameWidth}x${want.height}`);
 }
 
-/**
- * Runs in the page. Every tick, unions into `window.__captureContent` the
- * clipped bounds of everything inside the study frame that paints: text,
- * media, and boxes with a background or border. Wrappers covering most of the
- * frame are page backgrounds and are skipped.
- */
-const TRACK_CONTENT = `
-  window.__captureContent = null;
-  window.trackContent = () => {
-    const frame = document.querySelector('[class~="@container"]');
-    if (!frame) return;
-    const f = frame.getBoundingClientRect();
-    const v = (frame.closest(".overflow-auto") ?? frame).getBoundingClientRect();
-    const clip = { l: Math.max(f.left, v.left), t: Math.max(f.top, v.top), r: Math.min(f.right, v.right), b: Math.min(f.bottom, v.bottom) };
-    const frameArea = (clip.r - clip.l) * (clip.b - clip.t);
-    let u = window.__captureContent;
-    for (const el of frame.querySelectorAll("*")) {
-      const cs = getComputedStyle(el);
-      if (cs.visibility === "hidden" || cs.display === "none") continue;
-      const text = [...el.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim());
-      // An <svg> box includes its viewBox padding; its shapes are what paints.
-      if (el.tagName.toLowerCase() === "svg") continue;
-      const media = /^(img|video|canvas|picture|path|circle|ellipse|line|polyline|polygon|rect|text)$/i.test(el.tagName);
-      const box = cs.backgroundColor !== "rgba(0, 0, 0, 0)" || cs.backgroundImage !== "none" || parseFloat(cs.borderTopWidth) > 0 || parseFloat(cs.borderBottomWidth) > 0;
-      if (!text && !media && !box) continue;
-      // Text: the glyphs, not the element, which may be wider than its text.
-      let r = el.getBoundingClientRect();
-      if (text && !media && !box) {
-        const range = document.createRange();
-        range.selectNodeContents(el);
-        r = range.getBoundingClientRect();
-      }
-      let l = Math.max(r.left, clip.l), t = Math.max(r.top, clip.t), rr = Math.min(r.right, clip.r), b = Math.min(r.bottom, clip.b);
-      for (let a = el.parentElement; a && a !== frame; a = a.parentElement) {
-        const acs = getComputedStyle(a);
-        if (acs.overflowX !== "visible" || acs.overflowY !== "visible") {
-          const ar = a.getBoundingClientRect();
-          l = Math.max(l, ar.left); t = Math.max(t, ar.top); rr = Math.min(rr, ar.right); b = Math.min(b, ar.bottom);
-        }
-      }
-      if (rr - l < 1 || b - t < 1) continue;
-      if ((rr - l) * (b - t) > frameArea * 0.6) continue;
-      u = u ? { l: Math.min(u.l, l), t: Math.min(u.t, t), r: Math.max(u.r, rr), b: Math.max(u.b, b) } : { l, t, r: rr, b };
-    }
-    window.__captureContent = u;
-  };
-`;
-
-/**
- * The region of tile aspect `aspect` centred on `content`, padded, and no
- * smaller than `minWidth` so the encode never upscales.
- */
-function frameOnContent(content: Box, aspect: number, minWidth: number): Box {
-  const pad = Math.max(32, 0.18 * Math.max(content.width, content.height));
+/** The region of tile aspect `aspect` centred on `content`, with a margin around it. */
+function frameOnContent(content: Box, aspect: number): Box {
+  const pad = Math.max(16, 0.12 * Math.max(content.width, content.height));
   let width = content.width + 2 * pad;
   let height = content.height + 2 * pad;
   if (width / height < aspect) width = height * aspect;
   else height = width / aspect;
-  if (width < minWidth) {
-    width = minWidth;
-    height = width / aspect;
-  }
   return {
     x: content.x + content.width / 2 - width / 2,
     y: content.y + content.height / 2 - height / 2,
@@ -188,10 +125,16 @@ function frameOnContent(content: Box, aspect: number, minWidth: number): Box {
   };
 }
 
-function usesPointer(steps: readonly Step[]): boolean {
-  return steps.some(
-    (s) => "move" in s || "hover" in s || "click" in s || "clickAt" in s || "drag" in s,
-  );
+/** The largest region of tile aspect `aspect` centred in `frame`. */
+function coverFrame(frame: Box, aspect: number): Box {
+  const width = Math.min(frame.width, frame.height * aspect);
+  const height = width / aspect;
+  return {
+    x: frame.x + (frame.width - width) / 2,
+    y: frame.y + (frame.height - height) / 2,
+    width,
+    height,
+  };
 }
 
 async function runSteps(page: Page, box: Box, steps: readonly Step[]) {
@@ -251,104 +194,165 @@ async function runSteps(page: Page, box: Box, steps: readonly Step[]) {
   }
 }
 
-async function record(browser: Browser, url: string, study: Study): Promise<Recording> {
+/** Opens the study with its frame sized for recording, ready to reload and run. */
+async function open(browser: Browser, url: string, study: Study) {
   const tile = TILES[study.meta.tile];
   const fullBleed = study.capture.fullBleed ?? false;
   const want = study.capture.viewport ?? (fullBleed ? tile.viewport : COMPONENT_FRAME);
-  const cursor = study.capture.cursor ?? usesPointer(study.capture.steps);
-
   const context = await browser.newContext({
     viewport: { width: Math.max(want.width, MIN_FRAME_WIDTH) + 256, height: want.height + 45 },
-    deviceScaleFactor: DSF,
     reducedMotion: "no-preference",
   });
-  await context.addInitScript(
-    ({ css, cursor, track }) => {
-      document.addEventListener("DOMContentLoaded", () => {
-        const style = document.createElement("style");
-        style.textContent = css;
-        document.head.append(style);
-        // Every animation frame until the study first paints, so the clip can start
-        // there and skip the reload's blank page; then every 200ms for its extent.
-        const w = window as unknown as { trackContent: () => void; __capturePaintedAt?: number };
-        const painted = () =>
-          track
-            ? (w.trackContent(),
-              (window as unknown as { __captureContent: unknown }).__captureContent !== null)
-            : [
-                ...(document.querySelector('[class~="@container"]')?.querySelectorAll("*") ?? []),
-              ].some((el) => el.getBoundingClientRect().width > 0);
-        const first = () => {
-          if (!painted()) return requestAnimationFrame(first);
-          w.__capturePaintedAt = Date.now() / 1000;
-          if (track) setInterval(() => w.trackContent(), 200);
-        };
-        requestAnimationFrame(first);
-        if (!cursor) return;
-        const el = document.createElement("div");
-        el.id = "capture-cursor";
-        document.body.append(el);
-        window.addEventListener(
-          "pointermove",
-          (e) => {
-            el.style.display = "block";
-            el.style.transform = `translate(${e.clientX - 3}px, ${e.clientY - 2}px)`;
-          },
-          { capture: true, passive: true },
+  await context.addInitScript((css) => {
+    document.addEventListener("DOMContentLoaded", () => {
+      const style = document.createElement("style");
+      style.textContent = css;
+      document.head.append(style);
+      // Note when the study first paints, so the clip skips the reload's blank page.
+      const w = window as unknown as { __capturePaintedAt?: number };
+      const first = () => {
+        const frame = document.querySelector('[class~="@container"]');
+        const painted = [...(frame?.querySelectorAll("*") ?? [])].some(
+          (el) => el.getBoundingClientRect().width > 0,
         );
-      });
-    },
-    { css: CAPTURE_CSS, cursor, track: !study.capture.fullBleed },
-  );
-  if (!study.capture.fullBleed) await context.addInitScript(TRACK_CONTENT);
-
+        if (!painted) return requestAnimationFrame(first);
+        w.__capturePaintedAt = Date.now() / 1000;
+      };
+      requestAnimationFrame(first);
+    });
+  }, CAPTURE_CSS);
   const page = await context.newPage();
   await page.goto(`${url}/studies/${study.id}`, { waitUntil: "load" });
   const box = await fitFrame(page, want);
-
   const cdp = await context.newCDPSession(page);
-  const frames: Frame[] = [];
-  cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
-    frames.push({ ts: metadata.timestamp ?? Date.now() / 1000, data: Buffer.from(data, "base64") });
-    cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
-  });
-  const vp = page.viewportSize()!;
-  await cdp.send("Page.startScreencast", {
-    format: "jpeg",
-    quality: 95,
-    maxWidth: vp.width * DSF,
-    maxHeight: vp.height * DSF,
-  });
+  return { context, page, box, cdp };
+}
 
+/**
+ * Reloads the study, runs its steps while `shoot` collects frames, and returns
+ * the frames from when the study first painted.
+ */
+async function perform(
+  study: Study,
+  page: Page,
+  box: Box,
+  shoot: (frames: Frame[], done: () => boolean) => Promise<void>,
+): Promise<{ frames: Frame[]; end: number }> {
+  const frames: Frame[] = [];
+  let finished = false;
+  const shooting = shoot(frames, () => finished);
   await page.reload({ waitUntil: "load" });
   await runSteps(page, box, study.capture.steps);
-
   const end = Date.now() / 1000;
-  await cdp.send("Page.stopScreencast");
-
+  finished = true;
+  await shooting;
   const paintedAt = await page.evaluate(
     () => (window as unknown as { __capturePaintedAt?: number }).__capturePaintedAt,
   );
   if (paintedAt === undefined) throw new Error(`${study.id}: the study never painted`);
-  // Keep the frame on screen when it first painted, drop the blank reload before it.
-  const start = frames.findLastIndex((f) => f.ts <= paintedAt);
-  frames.splice(0, Math.max(0, start));
+  frames.sort((a, b) => a.ts - b.ts);
+  frames.splice(
+    0,
+    Math.max(
+      0,
+      frames.findLastIndex((f) => f.ts <= paintedAt),
+    ),
+  );
+  return { frames, end };
+}
 
-  let content: Box | null = null;
-  if (!fullBleed) {
-    const c = await page.evaluate(
-      () =>
-        (
-          window as unknown as {
-            __captureContent: { l: number; t: number; r: number; b: number } | null;
-          }
-        ).__captureContent,
-    );
-    if (!c) throw new Error(`${study.id}: no visible content found in the study frame`);
-    content = { x: c.l, y: c.t, width: c.r - c.l, height: c.b - c.t };
-  }
+/** Writes frames and an ffconcat list timing them; returns the list's path. */
+function writeFrames(dir: string, frames: Frame[], end: number): string {
+  const lines = ["ffconcat version 1.0"];
+  frames.forEach((f, i) => {
+    const name = `f${String(i).padStart(5, "0")}.jpg`;
+    writeFileSync(join(dir, name), f.data);
+    const next = frames[i + 1]?.ts ?? end;
+    lines.push(`file ${name}`, `duration ${Math.max(next - f.ts, 0.001).toFixed(4)}`);
+  });
+  lines.push(`file f${String(frames.length - 1).padStart(5, "0")}.jpg`);
+  writeFileSync(join(dir, "list.txt"), lines.join("\n"));
+  return join(dir, "list.txt");
+}
+
+/**
+ * First pass: a 1x screencast of the whole page, to find the study frame, its
+ * background, and where its content paints over the whole run.
+ */
+async function locate(
+  browser: Browser,
+  url: string,
+  study: Study,
+): Promise<{ framing: Framing; frames: Frame[]; end: number }> {
+  const tile = TILES[study.meta.tile];
+  const { context, page, box, cdp } = await open(browser, url, study);
+  const { frames, end } = await perform(study, page, box, async (frames, done) => {
+    cdp.on("Page.screencastFrame", ({ data, metadata, sessionId }) => {
+      if (done()) return;
+      frames.push({
+        ts: metadata.timestamp ?? Date.now() / 1000,
+        data: Buffer.from(data, "base64"),
+      });
+      cdp.send("Page.screencastFrameAck", { sessionId }).catch(() => {});
+    });
+    await cdp.send("Page.startScreencast", { format: "png" });
+  });
+  await cdp.send("Page.stopScreencast");
   await context.close();
-  return { frames, end, content, frame: box, viewport: vp };
+  if (frames.length < 2) throw new Error(`${study.id}: only ${frames.length} frames captured`);
+
+  // Inset past the frame's edges: the shell's header border sits on its top row.
+  const inner = { x: box.x + 2, y: box.y + 2, width: box.width - 4, height: box.height - 4 };
+  const aspect = tile.cols / tile.rows;
+  if (study.capture.fullBleed)
+    return {
+      framing: { inner, crop: coverFrame(inner, aspect), background: "000000" },
+      frames,
+      end,
+    };
+
+  const dir = mkdtempSync(join(tmpdir(), `locate-${study.id}-`));
+  try {
+    const list = writeFrames(dir, frames, end);
+    const last = join(dir, `f${String(frames.length - 1).padStart(5, "0")}.jpg`);
+    const r = (v: number) => Math.round(v);
+    const background = pixel(last, r(inner.x) + 4, r(inner.y) + 4);
+    const painted = pixelBounds(
+      ["-f", "concat", "-safe", "0", "-i", list],
+      `crop=${r(inner.width)}:${r(inner.height)}:${r(inner.x)}:${r(inner.y)}`,
+      background,
+      inner,
+    );
+    if (!painted) throw new Error(`${study.id}: nothing paints in the study frame`);
+    const content = { ...painted, x: r(inner.x) + painted.x, y: r(inner.y) + painted.y };
+    return { framing: { inner, crop: frameOnContent(content, aspect), background }, frames, end };
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+}
+
+/**
+ * Second pass: screenshots of just the part of the crop inside the frame,
+ * rendered at the scale of the final video so nothing is upscaled.
+ */
+async function shoot(browser: Browser, url: string, study: Study, framing: Framing, outW: number) {
+  const { context, page, box, cdp } = await open(browser, url, study);
+  const clip = intersect(framing.crop, framing.inner)!;
+  const scale = outW / framing.crop.width;
+  const { frames, end } = await perform(study, page, box, async (frames, done) => {
+    while (!done()) {
+      const ts = Date.now() / 1000;
+      const { data } = await cdp.send("Page.captureScreenshot", {
+        format: "jpeg",
+        quality: 95,
+        clip: { ...clip, scale },
+        optimizeForSpeed: true,
+      });
+      frames.push({ ts, data: Buffer.from(data, "base64") });
+    }
+  });
+  await context.close();
+  return { frames, end, clip, scale };
 }
 
 const ffmpeg = (args: string[]) => execFileSync("ffmpeg", ["-loglevel", "error", "-y", ...args]);
@@ -393,6 +397,8 @@ function pixelBounds(
   let u: { l: number; t: number; r: number; b: number } | null = null;
   for (const m of log.matchAll(/x1:(\d+) x2:(\d+) y1:(\d+) y2:(\d+)/g)) {
     const [l, r, t, b] = m.slice(1).map(Number) as [number, number, number, number];
+    // A 1-3px sliver is a stray edge in a loading frame, not content.
+    if (r - l < 3 || b - t < 3) continue;
     // A frame that differs almost everywhere is a page still loading, not content.
     if ((r - l) * (b - t) > 0.6 * size.width * size.height) continue;
     u = u
@@ -402,10 +408,6 @@ function pixelBounds(
   return u && { x: u.l, y: u.t, width: u.r - u.l + 1, height: u.b - u.t + 1 };
 }
 
-/** Problems a viewer would notice, or an empty list. */
-/** A contain preview: its background, size, and where the component sits in it, in its pixels. */
-type Contain = { background: string; width: number; height: number; component: Box };
-
 function intersect(a: Box, b: Box): Box | null {
   const x = Math.max(a.x, b.x);
   const y = Math.max(a.y, b.y);
@@ -414,12 +416,14 @@ function intersect(a: Box, b: Box): Box | null {
   return width > 0 && height > 0 ? { x, y, width, height } : null;
 }
 
-function validate(out: string, contain: Contain | null): string[] {
+/** Problems a viewer would notice, or an empty list. */
+function validate(
+  out: string,
+  contain: { background: string; width: number; height: number } | null,
+): string[] {
   const problems: string[] = [];
   if (contain) {
-    // What was painted, kept to the component's box so the cursor around it is not counted.
-    const painted = pixelBounds(["-i", out], "null", contain.background, contain);
-    const b = painted && intersect(painted, contain.component);
+    const b = pixelBounds(["-i", out], "null", contain.background, contain);
     if (!b) problems.push("the frame is empty");
     else {
       const off = Math.max(
@@ -452,86 +456,37 @@ function validate(out: string, contain: Contain | null): string[] {
   return problems;
 }
 
-function encode(study: Study, { frames, end, content, frame, viewport }: Recording): string[] {
-  if (frames.length < 2) return [`only ${frames.length} frames captured`];
+async function capture(browser: Browser, url: string, study: Study): Promise<string[]> {
   const tile = TILES[study.meta.tile];
   const fullBleed = study.capture.fullBleed ?? false;
   const outW = tile.cols * PREVIEW_CELL_PX;
   const outH = tile.rows * PREVIEW_CELL_PX;
-  const dir = mkdtempSync(join(tmpdir(), `capture-${study.id}-`));
-
-  const lines = ["ffconcat version 1.0"];
-  frames.forEach((f, i) => {
-    const name = `f${String(i).padStart(5, "0")}.jpg`;
-    writeFileSync(join(dir, name), f.data);
-    const next = frames[i + 1]?.ts ?? end;
-    lines.push(`file ${name}`, `duration ${Math.max(next - f.ts, 0.001).toFixed(4)}`);
-  });
-  lines.push(`file f${String(frames.length - 1).padStart(5, "0")}.jpg`);
-  writeFileSync(join(dir, "list.txt"), lines.join("\n"));
-
-  const last = join(dir, `f${String(frames.length - 1).padStart(5, "0")}.jpg`);
-  const [imageWidth] = execFileSync("ffprobe", [
-    "-v",
-    "error",
-    "-show_entries",
-    "stream=width",
-    "-of",
-    "csv=p=0",
-    last,
-  ])
-    .toString()
-    .trim()
-    .split(",")
-    .map(Number);
-  const px = imageWidth! / viewport.width;
-  const scaled = (b: Box) => [b.width, b.height, b.x, b.y].map((v) => Math.round(v * px));
-  // Inset past the frame's edges: the shell's header border sits on its top row.
-  const inner = {
-    x: frame.x + 2,
-    y: frame.y + 2,
-    width: frame.width - 4,
-    height: frame.height - 4,
-  };
-  const [fw, fh, fx, fy] = scaled(inner) as [number, number, number, number];
-  const background = pixel(last, fx + 4, fy + 4);
-  let crop = inner;
-  if (content) {
-    // Centre on what actually paints (glyphs, not line boxes), kept to the DOM box
-    // so the cursor moving around the component is not counted.
-    const painted = pixelBounds(
-      ["-f", "concat", "-safe", "0", "-i", join(dir, "list.txt")],
-      `crop=${fw}:${fh}:${fx}:${fy}`,
-      background,
-      { width: fw, height: fh },
-    );
-    const seen =
-      painted &&
-      intersect(
-        {
-          x: inner.x + painted.x / px,
-          y: inner.y + painted.y / px,
-          width: painted.width / px,
-          height: painted.height / px,
-        },
-        {
-          x: content.x - 2,
-          y: content.y - 2,
-          width: content.width + 4,
-          height: content.height + 4,
-        },
-      );
-    crop = frameOnContent(
-      seen ?? content,
-      tile.cols / tile.rows,
-      (tile.cols * PREVIEW_CELL_PX) / DSF,
-    );
+  const located = await locate(browser, url, study);
+  const { crop, background } = located.framing;
+  const r = Math.round;
+  let frames: Frame[];
+  let end: number;
+  let framingFilter: string;
+  let scale = 1;
+  if (fullBleed) {
+    // Full-bleed studies show at about 1x, so the first pass's screencast is the
+    // footage; screenshotting during it would also stall scroll-driven studies.
+    ({ frames, end } = located);
+    framingFilter = `crop=${r(crop.width)}:${r(crop.height)}:${r(crop.x)}:${r(crop.y)},scale=${outW}:${outH}:flags=lanczos`;
+  } else {
+    const shot = await shoot(browser, url, study, located.framing, outW);
+    ({ frames, end, scale } = shot);
+    const { clip } = shot;
+    // The shot covers `clip`; place it in the crop on the study background.
+    framingFilter = [
+      `scale=${r(clip.width * scale)}:${r(clip.height * scale)}:flags=lanczos`,
+      `pad=${r(crop.width * scale)}:${r(crop.height * scale)}:${r((clip.x - crop.x) * scale)}:${r((clip.y - crop.y) * scale)}:color=0x${background}`,
+      `scale=${outW}:${outH}:flags=lanczos`,
+    ].join(",");
   }
-  const region = scaled(crop) as [number, number, number, number];
-  const margin = Math.max(region[0]!, region[1]!);
-  const framing = fullBleed
-    ? `crop=${region.join(":")},scale=${outW}:${outH}:force_original_aspect_ratio=increase:flags=lanczos,crop=${outW}:${outH}`
-    : `crop=${fw}:${fh}:${fx}:${fy},pad=iw+${2 * margin}:ih+${2 * margin}:${margin}:${margin}:color=0x${background},crop=${region[0]}:${region[1]}:${region[2]! - fx! + margin}:${region[3]! - fy! + margin},scale=${outW}:${outH}:flags=lanczos`;
+  if (frames.length < 2) return [`only ${frames.length} frames captured`];
+  const dir = mkdtempSync(join(tmpdir(), `capture-${study.id}-`));
+  const list = writeFrames(dir, frames, end);
 
   const out = join(STUDIES_DIR, study.id, "preview.mp4");
   const poster = join(STUDIES_DIR, study.id, "preview.jpg");
@@ -545,9 +500,9 @@ function encode(study: Study, { frames, end, content, frame, viewport }: Recordi
       "-safe",
       "0",
       "-i",
-      join(dir, "list.txt"),
+      list,
       "-vf",
-      `${framing},fps=${FPS},format=yuv420p`,
+      `${framingFilter},fps=${FPS},format=yuv420p`,
       "-c:v",
       "libx264",
       "-preset",
@@ -572,26 +527,11 @@ function encode(study: Study, { frames, end, content, frame, viewport }: Recordi
   );
   rmSync(dir, { recursive: true });
 
-  const kb = (p: string) => Math.round(statSync(p).size / 1024);
+  const kb = Math.round(statSync(out).size / 1024);
   console.log(
-    `${study.id}: ${duration.toFixed(1)}s, ${(frames.length / duration).toFixed(0)} fps captured, ${outW}x${outH}, ${kb(out)} KB`,
+    `${study.id}: ${duration.toFixed(1)}s, ${(frames.length / duration).toFixed(0)} fps, ${scale.toFixed(2)}x, ${outW}x${outH}, ${kb} KB`,
   );
-  return validate(
-    out,
-    fullBleed
-      ? null
-      : {
-          background,
-          width: outW,
-          height: outH,
-          component: {
-            x: ((content!.x - crop.x) / crop.width) * outW - 4,
-            y: ((content!.y - crop.y) / crop.height) * outH - 4,
-            width: (content!.width / crop.width) * outW + 8,
-            height: (content!.height / crop.height) * outH + 8,
-          },
-        },
-  );
+  return validate(out, fullBleed ? null : { background, width: outW, height: outH });
 }
 
 const studies = await loadStudies(process.argv.slice(2));
@@ -605,7 +545,7 @@ const browser = await chromium.launch();
 const failures: string[] = [];
 try {
   for (const study of studies) {
-    const problems = encode(study, await record(browser, server.url, study));
+    const problems = await capture(browser, server.url, study);
     for (const problem of problems) failures.push(`${study.id}: ${problem}`);
   }
 } finally {
