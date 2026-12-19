@@ -7,6 +7,7 @@
     "build": "astro build",
     "preview": "astro preview",
     "astro": "astro",
+    "capture": "node scripts/capture-previews.ts",
     "test": "vitest",
     "test:run": "vitest run",
     "test:browser": "vitest --config vitest.browser.config.ts",
