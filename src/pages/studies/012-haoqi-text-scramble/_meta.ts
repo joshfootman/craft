@@ -10,5 +10,6 @@ export const meta = {
   date: "2026-07-14",
   theme: "dark",
   viewport: "any",
+  tile: "wide",
   inspiration: ["https://haoqi.design/"],
 } satisfies Meta;

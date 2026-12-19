@@ -1,4 +1,5 @@
 import type { StudyTag } from "~/lib/constants";
+import type { Tile } from "~/lib/tiles";
 
 export type Status = "draft" | "published";
 export type Theme = "dark" | "light" | "any";
@@ -15,4 +16,5 @@ export type Meta = {
   date: string; // ISO 8601 e.g. '2026-03-21'
   theme: Theme;
   viewport: Viewport;
+  tile: Tile;
 };

@@ -19,6 +19,7 @@ function makeMeta(overrides: Partial<Meta> = {}): Meta {
     date: "2026-01-01",
     theme: "light",
     viewport: "desktop",
+    tile: "sm",
     ...overrides,
   };
 }
