@@ -17,18 +17,26 @@ describe("packMosaic", () => {
     expect(render(packMosaic(["wide", "sm", "sm"], 8), 8)).toEqual(["aaaabbcc", "aaaabbcc"]);
   });
 
-  it("widens the last tile to close a gap at the end of a row", () => {
-    expect(render(packMosaic(["wide", "sm"], 8), 8)).toEqual(["aaaabbbb", "aaaabbbb"]);
+  it("keeps a small tile small instead of stretching it to fill a row", () => {
+    const tiles: Tile[] = ["sm", "wide", "wide", "wide", "wide", "lg"];
+    expect(render(packMosaic(tiles, 8), 8)).toEqual([
+      "aabbbbbb",
+      "aabbbbbb",
+      "ccccdddd",
+      "ccccdddd",
+      "eeeeefff",
+      "eeeeefff",
+      "eeeeefff",
+    ]);
   });
 
-  it("stretches a large tile across columns it leaves empty", () => {
-    expect(render(packMosaic(["lg", "lg"], 4), 4)).toEqual([
-      "aaaa",
-      "aaaa",
-      "aaaa",
-      "bbbb",
-      "bbbb",
-      "bbbb",
+  it("keeps a large tile large rather than shrinking it to a small square", () => {
+    expect(render(packMosaic(["lg", "wide", "lg"], 8), 8)).toEqual([
+      "aaaabbbb",
+      "aaaabbbb",
+      "aaaacccc",
+      "aaaacccc",
+      "aaaacccc",
     ]);
   });
 
