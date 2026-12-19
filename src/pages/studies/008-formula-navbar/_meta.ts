@@ -10,6 +10,6 @@ export const meta = {
   date: "2026-06-01",
   theme: "light",
   viewport: "any",
-  tile: "wide",
+  tile: "tall",
   inspiration: ["https://fourmula.ai/"],
 } satisfies Meta;
