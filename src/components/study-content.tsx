@@ -172,6 +172,7 @@ export function StudyContent({ meta, children }: { meta: Meta; children: React.R
           </div>
           <div
             data-testid="resize-handle"
+            data-capture-hidden
             onPointerDown={handleDragStart}
             style={{ opacity: isFullWidth ? 0 : 1 }}
             className={`absolute top-0 -right-3 flex h-full w-6 cursor-col-resize items-center justify-center transition-opacity ${
