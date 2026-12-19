@@ -1,6 +1,8 @@
 import type { Capture } from "~/types/capture";
 
 export const capture: Capture = {
+  fullBleed: true,
+  viewport: { width: 1280, height: 640 },
   steps: [
     { wait: 400 },
     { hover: "[data-reactive-card-item] >> nth=0" },
