@@ -1,6 +1,7 @@
 ---
 import "~/styles/global.css";
 import { loadStudies } from "~/lib/studies";
+import { loadPreviews } from "~/lib/previews";
 import { HubHeader } from "~/components/hub-header";
 import { Hub as CraftHub } from "~/components/hub";
 import type { Meta } from "~/types/study";
@@ -10,6 +11,7 @@ const globResults = import.meta.glob<{ meta: Meta }>(
   { eager: true },
 );
 const studies = loadStudies(globResults);
+const previews = loadPreviews();
 ---
 
 <html lang="en">
@@ -24,7 +26,7 @@ const studies = loadStudies(globResults);
   <body class="flex h-screen flex-col">
     <HubHeader studies={studies} client:load />
     <main class="flex-1 overflow-auto">
-      <CraftHub studies={studies} client:load />
+      <CraftHub studies={studies} previews={previews} client:load />
     </main>
   </body>
 </html>
