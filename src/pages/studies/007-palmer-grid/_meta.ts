@@ -10,5 +10,6 @@ export const meta = {
   date: "2026-04-01",
   theme: "light",
   viewport: "any",
+  tile: "lg",
   inspiration: ["https://tympanus.net/Tutorials/PalmerDraggableGrid/"],
 } satisfies Meta;

@@ -10,5 +10,6 @@ export const meta = {
   date: "2026-03-29",
   theme: "light",
   viewport: "any",
+  tile: "wide",
   inspiration: ["https://codepen.io/osmosupply/full/JoPPOXj"],
 } satisfies Meta;

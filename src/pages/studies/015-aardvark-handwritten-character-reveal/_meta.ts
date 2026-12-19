@@ -10,5 +10,6 @@ export const meta = {
   date: "2026-07-26",
   theme: "light",
   viewport: "any",
+  tile: "wide",
   inspiration: ["https://www.aardvarkbookclub.com/"],
 } satisfies Meta;
