@@ -6,7 +6,7 @@ export function InspirationPopover({ inspiration }: { inspiration?: string[] }) 
   if (!inspiration || inspiration.length === 0) return null;
 
   return (
-    <div className="absolute right-4 bottom-4 z-10">
+    <div data-capture-hidden className="absolute right-4 bottom-4 z-10">
       <Popover>
         <PopoverTrigger
           render={
